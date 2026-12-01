@@ -1,13 +1,16 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 venv/
-.env/
-env/
+.venv/
+.env
 .git/
+.github/
 .gitignore
 .idea/
 .vscode/
-
-# Loại trừ file ảnh so sánh model không cần thiết trong container, giữ lại UI/static/images/*.png
+tests/
+temp_*.db
+UI/*.db
 model_comparison.png

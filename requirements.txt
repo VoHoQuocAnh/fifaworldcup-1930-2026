@@ -1,20 +1,27 @@
 # ==========================================================
-# ⚽ FIFA World Cup Prediction ML & 3D Web Application
-# Dependencies & Requirements
+# ⚽ FIFA World Cup 1930–2026 ML, SHAP & AI Agent Application
+# Dependencies & Version Constraints
 # ==========================================================
 
 # Core Data Science & Machine Learning
-numpy>=1.24.0
-pandas>=2.0.0
-scikit-learn>=1.3.0
-xgboost>=2.0.0
-joblib>=1.3.0
+numpy>=1.24.0,<3.0.0
+pandas>=2.0.0,<3.0.0
+scikit-learn>=1.3.0,<2.0.0
+xgboost>=2.0.0,<4.0.0
+joblib>=1.3.0,<2.0.0
+shap>=0.45.0
 
 # Data Visualization & Model Analytics
 matplotlib>=3.7.0
 seaborn>=0.12.0
 
-# Web Application, REST API & Backend
-flask>=2.3.0
-werkzeug>=2.3.0
+# Web Application, REST API & Production WSGI Server
+flask>=2.3.0,<4.0.0
+werkzeug>=2.3.0,<4.0.0
+gunicorn>=21.2.0
 
+# Generative AI / Agentic Workflow (Gemini Interactions API)
+google-genai>=3.5.0
+
+# Automated Testing
+pytest>=8.0.0

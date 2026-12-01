@@ -1,0 +1,8 @@
+# Cấu hình chuẩn hóa line endings và hỗ trợ Git LFS tùy chọn nếu lưu trữ tập dữ liệu lớn
+* text=auto
+*.png binary
+*.jpg binary
+
+# Nếu dùng Git LFS cho các bản phát hành model lớn, bỏ comment 2 dòng dưới:
+# saved_models/*.pkl filter=lfs diff=lfs merge=lfs -text
+# Data/*.parquet filter=lfs diff=lfs merge=lfs -text

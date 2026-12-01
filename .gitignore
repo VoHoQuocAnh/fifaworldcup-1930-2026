@@ -1,16 +1,34 @@
-
+# Byte-compiled / cache
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.coverage
+htmlcov/
 
+# Virtual environments & secrets
 venv/
 .venv/
 env/
 ENV/
+.env
+.env.*
 
+# IDE & notebooks
 .ipynb_checkpoints/
-
 .vscode/
+.idea/
 *.code-workspace
 
+# Logs & temporary files
 *.log
+temp_*.db
+*.tmp
+
+# Binary ML artifacts & runtime SQLite databases (generated via `python scripts/setup_artifacts.py` or GitHub Releases)
+saved_models/*.pkl
+!saved_models/.gitkeep
+UI/*.db
+UI/*.db-journal
+UI/*.db-wal
+*.db
