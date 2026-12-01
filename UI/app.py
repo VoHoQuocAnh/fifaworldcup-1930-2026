@@ -1,12 +1,16 @@
 import os
 import sys
+from collections import defaultdict
 from flask import Flask, jsonify, render_template, request
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+from Models.preprocessor import canonicalize_team_name
+from Models.version_check import check_model_compatibility
 from predict import load_resources, predict_batch_matches, predict_match
+from UI.agent_service import AGENT_TOOLS, GEMINI_MODEL, chat_with_agent
 from UI.database import (
     delete_prediction,
     get_connection,
@@ -23,7 +27,6 @@ app = Flask(
     static_folder=os.path.join(os.path.dirname(__file__), "static"),
 )
 
-# Mã ISO quốc kỳ chuẩn (hiển thị cờ màu sắc nét trên mọi trình duyệt Windows/macOS)
 TEAM_ISO_CODES = {
     "Algeria": "dz",
     "Angola": "ao",
@@ -52,6 +55,7 @@ TEAM_ISO_CODES = {
     "Denmark": "dk",
     "DR Congo": "cd",
     "Dutch East Indies": "id",
+    "Indonesia": "id",
     "East Germany": "de",
     "Ecuador": "ec",
     "Egypt": "eg",
@@ -68,6 +72,8 @@ TEAM_ISO_CODES = {
     "Iceland": "is",
     "Iran": "ir",
     "Iraq": "iq",
+    "Ireland": "ie",
+    "Republic of Ireland": "ie",
     "Israel": "il",
     "Italy": "it",
     "Ivory Coast": "ci",
@@ -89,7 +95,6 @@ TEAM_ISO_CODES = {
     "Poland": "pl",
     "Portugal": "pt",
     "Qatar": "qa",
-    "Republic of Ireland": "ie",
     "Romania": "ro",
     "Russia": "ru",
     "Soviet Union": "ru",
@@ -121,7 +126,7 @@ TEAM_ISO_CODES = {
     "Zaire": "cd",
 }
 
-# Cấu trúc 12 bảng đấu FIFA World Cup 2026 đúng theo Poster mẫu (Ảnh 1)
+# Cấu trúc 12 bảng đấu (48 đội) FIFA World Cup 2026
 WC2026_GROUPS = [
     {
         "group": "A",
@@ -271,18 +276,26 @@ WC2026_GROUPS = [
 
 
 def get_flag_url(team_name: str) -> str:
-    code = TEAM_ISO_CODES.get(team_name, "un")
+    canon = canonicalize_team_name(team_name)
+    code = TEAM_ISO_CODES.get(team_name) or TEAM_ISO_CODES.get(canon, "un")
     return f"https://flagcdn.com/w80/{code}.png"
 
 
 def ensure_seeded_predictions():
+    """Tự động khởi tạo model (nếu mới clone chưa có .pkl) và cơ sở dữ liệu SQLite."""
+    best_model_path = os.path.join(BASE_DIR, "saved_models", "best_model.pkl")
+    if not os.path.exists(best_model_path):
+        from Main import main as train_main
+
+        train_main()
+
     init_db()
     history = get_prediction_history(limit=5)
     if not history:
         showcase = [
-            ("Argentina", "France", 2026, "Final", "MetLife Stadium"),
+            ("Spain", "Argentina", 2026, "Final", "MetLife Stadium"),
+            ("Argentina", "France", 2022, "Final", "Lusail Stadium"),
             ("Brazil", "Morocco", 2026, "Group Stage", "MetLife Stadium"),
-            ("Spain", "England", 2026, "Semi-final", "SoFi Stadium"),
         ]
         for t1, t2, yr, stg, std in showcase:
             res = predict_match(
@@ -296,6 +309,149 @@ def ensure_seeded_predictions():
 
 
 ensure_seeded_predictions()
+
+
+def _sort_group_standings_fifa(
+    teams_dict: dict[str, dict], group_matches: list[dict]
+) -> list[dict]:
+    """
+    Sắp xếp bảng xếp hạng Vòng bảng theo đúng tiêu chí tie-break của FIFA:
+      1. Điểm số tổng (pts)
+      2. Hiệu số bàn thắng bại tổng (gd)
+      3. Tổng số bàn thắng ghi được (gf)
+      4. Kết quả đối đầu trực tiếp giữa các đội bằng điểm (h2h_pts, h2h_gd, h2h_gf)
+      5. Chỉ số bàn thắng kỳ vọng tích lũy (xg_total)
+    """
+    by_pts = defaultdict(list)
+    for t_name, row in teams_dict.items():
+        by_pts[row["pts"]].append(t_name)
+
+    h2h_stats = {t: {"pts": 0, "gd": 0, "gf": 0} for t in teams_dict}
+    for pts_val, tied_teams in by_pts.items():
+        if len(tied_teams) <= 1:
+            continue
+        tied_set = set(tied_teams)
+        for m in group_matches:
+            a, b = m["team1"], m["team2"]
+            if a in tied_set and b in tied_set:
+                sa, sb = int(m["score1"]), int(m["score2"])
+                h2h_stats[a]["gf"] += sa
+                h2h_stats[b]["gf"] += sb
+                h2h_stats[a]["gd"] += sa - sb
+                h2h_stats[b]["gd"] += sb - sa
+                if sa > sb:
+                    h2h_stats[a]["pts"] += 3
+                elif sb > sa:
+                    h2h_stats[b]["pts"] += 3
+                else:
+                    h2h_stats[a]["pts"] += 1
+                    h2h_stats[b]["pts"] += 1
+
+    table = list(teams_dict.values())
+    table.sort(
+        key=lambda x: (
+            x["pts"],
+            x["gd"],
+            x["gf"],
+            h2h_stats[x["team"]]["pts"],
+            h2h_stats[x["team"]]["gd"],
+            h2h_stats[x["team"]]["gf"],
+            x["xg_total"],
+        ),
+        reverse=True,
+    )
+    return table
+
+
+def _assign_best_thirds_to_winners(
+    winner_groups: list[str], best_thirds: list[dict]
+) -> list[dict]:
+    """
+    Ghép 8 đội Hạng 3 xuất sắc nhất gặp 8 đội Nhất bảng sao cho không có đội Hạng 3 nào
+    gặp lại đội Nhất của chính bảng mình ở Vòng 1/16 (Round of 32).
+    """
+    used = [False] * len(best_thirds)
+    assigned: list[dict | None] = [None] * len(winner_groups)
+
+    def _backtrack(idx: int) -> bool:
+        if idx == len(winner_groups):
+            return True
+        w_grp = winner_groups[idx]
+        for j, cand in enumerate(best_thirds):
+            if not used[j] and cand["group"] != w_grp:
+                used[j] = True
+                assigned[idx] = cand
+                if _backtrack(idx + 1):
+                    return True
+                used[j] = False
+                assigned[idx] = None
+        return False
+
+    if not _backtrack(0):
+        # Fallback an toàn nếu cấu hình đặc biệt
+        return list(best_thirds)
+    return [a for a in assigned if a is not None]
+
+
+def _build_actual_2026_comparison(
+    df,
+    bundle: dict,
+    sim_champion: str,
+    sim_runner_up: str,
+    sim_third: str,
+    sim_r32_teams: set[str],
+    sim_qf_teams: set[str],
+    sim_sf_teams: set[str],
+) -> dict:
+    """Đối chiếu kết quả mô phỏng với kết quả thực tế 104 trận FIFA World Cup 2026."""
+    df26 = df[df["world_cup_year"] == 2026].copy()
+    if df26.empty:
+        return {}
+
+    final_row = df26[df26["stage"] == "Final"].iloc[-1]
+    third_row = df26[df26["stage"].str.contains("Third", case=False, na=False)].iloc[-1]
+
+    act_champ = str(final_row["winner"])
+    act_runner = (
+        str(final_row["team2"])
+        if str(final_row["team1"]) == act_champ
+        else str(final_row["team1"])
+    )
+    act_third = str(third_row["winner"])
+
+    r32_df = df26[df26["stage"] == "Round of 32"]
+    qf_df = df26[df26["stage"] == "Quarter-final"]
+    sf_df = df26[df26["stage"] == "Semi-final"]
+
+    act_r32 = set(r32_df["team1"]).union(set(r32_df["team2"]))
+    act_qf = set(qf_df["team1"]).union(set(qf_df["team2"]))
+    act_sf = set(sf_df["team1"]).union(set(sf_df["team2"]))
+
+    backtest = bundle.get("backtest_2026", {})
+    baseline_26 = bundle.get("baseline_metrics", {}).get("wc_2026", {})
+
+    return {
+        "actual_champion": act_champ,
+        "actual_champion_flag": get_flag_url(act_champ),
+        "actual_runner_up": act_runner,
+        "actual_runner_up_flag": get_flag_url(act_runner),
+        "actual_third_place": act_third,
+        "actual_third_place_flag": get_flag_url(act_third),
+        "final_score_actual": f"{final_row['team1']} {int(final_row['total_goals_team1'])} - {int(final_row['total_goals_team2'])} {final_row['team2']}",
+        "champion_matched": sim_champion == act_champ,
+        "podium_overlap_count": len(
+            {sim_champion, sim_runner_up, sim_third}.intersection(
+                {act_champ, act_runner, act_third}
+            )
+        ),
+        "r32_overlap": f"{len(sim_r32_teams.intersection(act_r32))}/32",
+        "qf_overlap": f"{len(sim_qf_teams.intersection(act_qf))}/8",
+        "sf_overlap": f"{len(sim_sf_teams.intersection(act_sf))}/4",
+        "out_of_sample_104_accuracy": backtest.get("accuracy"),
+        "out_of_sample_104_macro_f1": backtest.get("macro_f1"),
+        "out_of_sample_104_log_loss": backtest.get("log_loss"),
+        "majority_baseline_2026_accuracy": baseline_26.get("accuracy"),
+    }
 
 
 @app.route("/")
@@ -330,6 +486,15 @@ def api_metadata():
         df["world_cup_year"].dropna().unique().astype(int).tolist(), reverse=True
     )
     db_info = get_db_overview()
+    compat_info = check_model_compatibility(bundle)
+
+    # Bổ sung thông tin chi tiết về model_metrics (Macro-F1, LogLoss, CV) cho UI
+    detailed_metrics = bundle.get("model_metrics", {})
+    for m_item in db_info.get("model_metrics", []):
+        m_extra = detailed_metrics.get(m_item["model_name"], {})
+        m_item["macro_f1"] = m_extra.get("macro_f1")
+        m_item["log_loss"] = m_extra.get("log_loss")
+        m_item["cv_accuracy_mean"] = m_extra.get("cv_accuracy_mean")
 
     teams_list = [
         {
@@ -362,8 +527,11 @@ def api_metadata():
             "stages": stages,
             "stadiums": stadiums_2026,
             "years": years,
-            "best_model_name": bundle.get("best_model_name", "XGBoost"),
-            "best_accuracy": bundle.get("best_accuracy", 55.61),
+            "best_model_name": bundle.get("best_model_name", "Random Forest"),
+            "best_accuracy": bundle.get("best_accuracy", 54.69),
+            "baseline_metrics": bundle.get("baseline_metrics", {}),
+            "backtest_2026": bundle.get("backtest_2026", {}),
+            "compatibility": compat_info,
             "db_overview": db_info,
         }
     )
@@ -371,30 +539,51 @@ def api_metadata():
 
 @app.route("/api/predict", methods=["POST"])
 def api_predict():
-    data = request.get_json(force=True) or {}
-    team1 = data.get("team1", "Argentina")
-    team2 = data.get("team2", "France")
-    year = int(data.get("world_cup_year", 2026))
-    stage = data.get("stage", "Final")
-    group = data.get("group", "Group A")
-    host_country = data.get("host_country", "Canada, Mexico, United States")
-    stadium = data.get("stadium", "MetLife Stadium")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload JSON không hợp lệ."}), 400
+
+    team1 = str(data.get("team1", "")).strip()
+    team2 = str(data.get("team2", "")).strip()
+    if not team1 or not team2:
+        return jsonify({"error": "Vui lòng truyền đầy đủ team1 và team2."}), 400
+
+    try:
+        year = int(data.get("world_cup_year", 2026))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Tham số world_cup_year phải là số nguyên hợp lệ."}), 400
+
+    if year < 1930 or year > 2100:
+        return jsonify({"error": "Năm World Cup phải nằm trong khoảng 1930–2100."}), 400
+
+    stage = str(data.get("stage", "Final")).strip() or "Final"
+    group = str(data.get("group", "Group A")).strip() or "Group A"
+    host_country = str(
+        data.get("host_country", "Canada, Mexico, United States")
+    ).strip()
+    stadium = str(data.get("stadium", "MetLife Stadium")).strip()
     model_name = data.get("model_name") or None
-    save_to_db = data.get("save_to_db", True)
+    save_to_db = bool(data.get("save_to_db", True))
 
-    if team1 == team2:
-        return jsonify({"error": "Vui lòng chọn 2 đội tuyển khác nhau để dự đoán!"}), 400
+    if team1.lower() == team2.lower():
+        return (
+            jsonify({"error": "Vui lòng chọn 2 đội tuyển khác nhau để dự đoán!"}),
+            400,
+        )
 
-    res = predict_match(
-        team1=team1,
-        team2=team2,
-        world_cup_year=year,
-        stage=stage,
-        group=group,
-        host_country=host_country,
-        stadium=stadium,
-        model_name=model_name,
-    )
+    try:
+        res = predict_match(
+            team1=team1,
+            team2=team2,
+            world_cup_year=year,
+            stage=stage,
+            group=group,
+            host_country=host_country,
+            stadium=stadium,
+            model_name=model_name,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     if save_to_db:
         save_prediction_to_db(res)
@@ -405,6 +594,36 @@ def api_predict():
     res["team2_stats"] = get_team_summary(res["team2"])
     res["history"] = get_prediction_history(limit=15)
     return jsonify(res)
+
+
+@app.route("/api/agent/status", methods=["GET"])
+def api_agent_status():
+    has_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+    return jsonify(
+        {
+            "active_engine": GEMINI_MODEL if has_key else "local_fallback",
+            "gemini_configured": has_key,
+            "tools": [t["name"] for t in AGENT_TOOLS],
+        }
+    )
+
+
+@app.route("/api/agent/chat", methods=["POST"])
+def api_agent_chat():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload JSON không hợp lệ."}), 400
+
+    message = str(data.get("message", "")).strip()
+    prev_id = data.get("previous_interaction_id") or None
+    if not message:
+        return jsonify({"error": "Vui lòng nhập câu hỏi cho AI Agent."}), 400
+
+    try:
+        resp = chat_with_agent(message=message, previous_interaction_id=prev_id)
+        return jsonify(resp)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.route("/api/history", methods=["GET", "DELETE"])
@@ -436,14 +655,15 @@ def api_matches():
         query += " AND world_cup_year = ?"
         params.append(year)
     if team:
+        t_canon = canonicalize_team_name(team)
         query += " AND (team1 = ? OR team2 = ?)"
-        params.extend([team, team])
+        params.extend([t_canon, t_canon])
     if stage:
         query += " AND stage = ?"
         params.append(stage)
 
     query += " ORDER BY world_cup_year DESC, match_id DESC LIMIT ?"
-    params.append(limit)
+    params.append(max(1, min(200, limit)))
     cur.execute(query, params)
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
@@ -457,15 +677,25 @@ def api_matches():
 @app.route("/api/simulate_tournament", methods=["POST"])
 def api_simulate_tournament():
     """
-    Giả lập toàn bộ Vòng Bảng (12 bảng A-L, 72 trận) và Nhánh đấu Knockout
-    (Vòng 1/8 -> Tứ kết -> Bán kết -> Tranh Hạng 3 -> Chung kết) của FIFA World Cup 2026.
+    Giả lập toàn bộ FIFA World Cup 2026 theo đúng thể thức 48 đội — 104 trận đấu:
+      - Vòng Bảng (12 bảng A–L × 6 trận = 72 trận)
+      - Chọn 32 đội đi tiếp: 12 đội Nhất bảng + 12 đội Nhì bảng + 8 đội Hạng ba tốt nhất
+      - Vòng 1/16 (Round of 32): 16 trận
+      - Vòng 1/8 (Round of 16) : 8 trận
+      - Tứ kết (Quarter-final) : 4 trận
+      - Bán kết (Semi-final)   : 2 trận
+      - Tranh Hạng 3           : 1 trận
+      - Chung kết (Final)      : 1 trận
+      => Tổng cộng: 72 + 32 = 104 trận đấu, kèm đối chiếu kết quả thực tế WC 2026.
     """
-    data = request.get_json(force=True) or {}
+    data = request.get_json(silent=True) or {}
     model_name = data.get("model_name") or None
-    mode = data.get("mode", "ai")  # "ai" (Deterministic) hoặc "montecarlo" (Ngẫu nhiên theo xác suất)
+    mode = data.get("mode", "ai")
     monte_carlo = mode == "montecarlo"
 
-    # 1. Tạo danh sách 72 trận vòng bảng (6 trận / bảng x 12 bảng)
+    _, bundle, df, _ = load_resources()
+
+    # 1. Tạo danh sách 72 trận vòng bảng (6 trận / bảng × 12 bảng)
     group_specs = []
     group_meta = []
     for g in WC2026_GROUPS:
@@ -495,9 +725,10 @@ def api_simulate_tournament():
         group_specs, model_name=model_name, monte_carlo=monte_carlo
     )
 
-    # 2. Tính bảng xếp hạng cho từng bảng A - L
+    # 2. Tính BXH 12 bảng với tie-break chuẩn FIFA
     standings_by_group = {}
     matches_by_group = {g["group"]: [] for g in WC2026_GROUPS}
+    raw_group_matches = {g["group"]: [] for g in WC2026_GROUPS}
     total_goals_tournament = 0
     team_goals_counter = {}
 
@@ -557,6 +788,7 @@ def api_simulate_tournament():
             st1["pts"] += 1
             st2["pts"] += 1
 
+        raw_group_matches[g_letter].append({"team1": t1, "team2": t2, "score1": s1, "score2": s2})
         matches_by_group[g_letter].append(
             {
                 "team1": t1,
@@ -568,24 +800,28 @@ def api_simulate_tournament():
             }
         )
 
-    # Sắp xếp BXH từng bảng (Ưu tiên: Điểm -> Hiệu số -> Bàn thắng -> xG)
     groups_output = []
     group_winners = {}
-    runners_up_pool = []
+    group_runners = {}
+    third_place_pool = []
 
     for g in WC2026_GROUPS:
         g_letter = g["group"]
-        table = list(standings_by_group[g_letter].values())
-        table.sort(
-            key=lambda x: (x["pts"], x["gd"], x["gf"], x["xg_total"]),
-            reverse=True,
+        table = _sort_group_standings_fifa(
+            standings_by_group[g_letter], raw_group_matches[g_letter]
         )
         for rank_idx, row in enumerate(table):
             row["rank"] = rank_idx + 1
-            row["qualified"] = rank_idx == 0  # Mặc định nhất bảng vào thẳng R16
+            # Top 2 mỗi bảng vào thẳng Vòng 1/16 (Round of 32)
+            row["qualified"] = rank_idx in (0, 1)
+            row["qualify_slot"] = (
+                "Top 1" if rank_idx == 0 else ("Top 2" if rank_idx == 1 else "")
+            )
 
         group_winners[g_letter] = table[0]
-        runners_up_pool.append(table[1])
+        group_runners[g_letter] = table[1]
+        third_place_pool.append(table[2])
+
         groups_output.append(
             {
                 "group": g_letter,
@@ -595,28 +831,43 @@ def api_simulate_tournament():
             }
         )
 
-    # Lấy 4 đội Nhì bảng xuất sắc nhất cùng 12 đội Nhất bảng tạo thành 16 đội mạnh nhất (Round of 16)
-    runners_up_pool.sort(
+    # Chọn 8 đội Hạng 3 tốt nhất trong 12 bảng để đủ 32 đội vào Round of 32
+    third_place_pool.sort(
         key=lambda x: (x["pts"], x["gd"], x["gf"], x["xg_total"]),
         reverse=True,
     )
-    best_runners = runners_up_pool[:4]
-    best_runner_teams = {r["team"] for r in best_runners}
+    best_thirds = third_place_pool[:8]
+    best_third_teams = {r["team"] for r in best_thirds}
     for g_out in groups_output:
         for row in g_out["standings"]:
-            if row["team"] in best_runner_teams:
+            if row["team"] in best_third_teams:
                 row["qualified"] = True
+                row["qualify_slot"] = "Best 3rd"
 
-    # 3. Thiết lập 8 cặp đấu Vòng 1/8 (Round of 16) cân xứng 2 nhánh Trái - Phải
-    r16_pairings = [
-        (group_winners["A"]["team"], best_runners[0]["team"]),
-        (group_winners["C"]["team"], group_winners["D"]["team"]),
-        (group_winners["E"]["team"], group_winners["F"]["team"]),
-        (group_winners["B"]["team"], best_runners[1]["team"]),
-        (group_winners["G"]["team"], best_runners[2]["team"]),
-        (group_winners["I"]["team"], group_winners["J"]["team"]),
-        (group_winners["K"]["team"], group_winners["L"]["team"]),
-        (group_winners["H"]["team"], best_runners[3]["team"]),
+    # 3. Ghép 16 cặp đấu Vòng 1/16 (Round of 32 — chuẩn FIFA 48 đội, tránh đụng cùng bảng)
+    winner_vs_third_groups = ["A", "B", "D", "E", "G", "I", "K", "L"]
+    assigned_thirds = _assign_best_thirds_to_winners(winner_vs_third_groups, best_thirds)
+    third_for_w = dict(zip(winner_vs_third_groups, assigned_thirds))
+
+    r32_pairings = [
+        # Nhánh Trái (8 trận R32 -> 4 trận R16 -> 2 trận QF -> Bán kết 1)
+        (group_runners["A"]["team"], group_runners["B"]["team"]),
+        (group_winners["C"]["team"], group_runners["F"]["team"]),
+        (group_winners["E"]["team"], third_for_w["E"]["team"]),
+        (group_winners["F"]["team"], group_runners["C"]["team"]),
+        (group_runners["E"]["team"], group_runners["I"]["team"]),
+        (group_winners["I"]["team"], third_for_w["I"]["team"]),
+        (group_winners["A"]["team"], third_for_w["A"]["team"]),
+        (group_winners["L"]["team"], third_for_w["L"]["team"]),
+        # Nhánh Phải (8 trận R32 -> 4 trận R16 -> 2 trận QF -> Bán kết 2)
+        (group_winners["D"]["team"], third_for_w["D"]["team"]),
+        (group_winners["G"]["team"], third_for_w["G"]["team"]),
+        (group_runners["K"]["team"], group_runners["L"]["team"]),
+        (group_winners["H"]["team"], group_runners["J"]["team"]),
+        (group_winners["B"]["team"], third_for_w["B"]["team"]),
+        (group_winners["J"]["team"], group_runners["H"]["team"]),
+        (group_winners["K"]["team"], third_for_w["K"]["team"]),
+        (group_runners["D"]["team"], group_runners["G"]["team"]),
     ]
 
     def _run_ko_round(pairs, stage_name):
@@ -666,12 +917,16 @@ def api_simulate_tournament():
             )
         return round_matches, winners, losers
 
+    # Chuỗi 32 trận Knockout: 16 (R32) + 8 (R16) + 4 (QF) + 2 (SF) + 1 (3rd) + 1 (Final)
+    r32_matches, r32_winners, _ = _run_ko_round(r32_pairings, "Round of 32")
+
+    r16_pairings = [
+        (r32_winners[i], r32_winners[i + 1]) for i in range(0, len(r32_winners), 2)
+    ]
     r16_matches, r16_winners, _ = _run_ko_round(r16_pairings, "Round of 16")
+
     qf_pairings = [
-        (r16_winners[0], r16_winners[1]),
-        (r16_winners[2], r16_winners[3]),
-        (r16_winners[4], r16_winners[5]),
-        (r16_winners[6], r16_winners[7]),
+        (r16_winners[i], r16_winners[i + 1]) for i in range(0, len(r16_winners), 2)
     ]
     qf_matches, qf_winners, _ = _run_ko_round(qf_pairings, "Quarter-final")
 
@@ -692,14 +947,52 @@ def api_simulate_tournament():
     runner_up = final_losers[0]
     third_place = third_winners[0]
 
-    top_scorer_team = max(team_goals_counter.items(), key=lambda x: x[1]) if team_goals_counter else (champion, 14)
+    top_scorer_team = (
+        max(team_goals_counter.items(), key=lambda x: x[1])
+        if team_goals_counter
+        else (champion, 14)
+    )
+
+    sim_r32_set = {p[0] for p in r32_pairings}.union({p[1] for p in r32_pairings})
+    sim_qf_set = {p[0] for p in qf_pairings}.union({p[1] for p in qf_pairings})
+    sim_sf_set = {p[0] for p in sf_pairings}.union({p[1] for p in sf_pairings})
+
+    actual_comp = _build_actual_2026_comparison(
+        df=df,
+        bundle=bundle,
+        sim_champion=champion,
+        sim_runner_up=runner_up,
+        sim_third=third_place,
+        sim_r32_teams=sim_r32_set,
+        sim_qf_teams=sim_qf_set,
+        sim_sf_teams=sim_sf_set,
+    )
+
+    best_default_label = f"{bundle.get('best_model_name', 'Random Forest')} (Calibrated Pipeline)"
 
     return jsonify(
         {
             "mode": mode,
-            "model_used": model_name or "XGBoost (Best Pipeline)",
+            "model_used": model_name or best_default_label,
+            "qualified_summary": {
+                "total_qualified": len(sim_r32_set),
+                "group_winners": 12,
+                "group_runners_up": 12,
+                "best_third_placed": len(best_thirds),
+                "best_thirds_list": [
+                    {
+                        "team": r["team"],
+                        "group": r["group"],
+                        "pts": r["pts"],
+                        "gd": r["gd"],
+                        "gf": r["gf"],
+                    }
+                    for r in best_thirds
+                ],
+            },
             "groups": groups_output,
             "knockout": {
+                "r32": r32_matches,
                 "r16": r16_matches,
                 "qf": qf_matches,
                 "sf": sf_matches,
@@ -717,16 +1010,20 @@ def api_simulate_tournament():
                 "top_scoring_flag": get_flag_url(top_scorer_team[0]),
                 "top_scoring_goals": top_scorer_team[1],
                 "total_goals": total_goals_tournament,
-                "total_matches": 72 + 16,
+                "group_matches": 72,
+                "knockout_matches": 32,
+                "total_matches": 72 + 32,
             },
+            "actual_2026_comparison": actual_comp,
         }
     )
 
 
 if __name__ == "__main__":
+    port = int(os.getenv("PORT", "5000"))
     print("=" * 64)
-    print("⚽ FIFA WORLD CUP 2026 ML WEB APPLICATION")
+    print("⚽ FIFA WORLD CUP 1930–2026 ML & AGENT WEB APPLICATION")
     print("📂 Database SQLite : UI/worldcup.db")
-    print("🌐 Truy cập giao diện tại: http://0.0.0.0:5000")
+    print(f"🌐 Truy cập giao diện tại: http://0.0.0.0:{port}")
     print("=" * 64)
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    app.run(host="0.0.0.0", port=port, debug=False)

@@ -23,7 +23,7 @@ def get_connection():
     return conn
 
 
-def init_db():
+def init_db(force_refresh: bool = False):
     """Khởi tạo cơ sở dữ liệu SQLite (UI/worldcup.db) và nạp dữ liệu lịch sử World Cup."""
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = get_connection()
@@ -88,11 +88,17 @@ def init_db():
         """
     )
 
-    # Nạp dữ liệu từ Data/fifa.csv nếu bảng matches đang trống
+    # Nạp / đồng bộ dữ liệu sạch từ Data/fifa.csv (loại bỏ Walkover & sửa lệch tỉ số)
     cur.execute("SELECT COUNT(*) FROM matches")
-    if cur.fetchone()[0] == 0 and os.path.exists(DATA_CSV_PATH):
+    existing_count = cur.fetchone()[0]
+    if os.path.exists(DATA_CSV_PATH):
         raw_df = pd.read_csv(DATA_CSV_PATH)
         df = clean_fifa_dataframe(raw_df)
+    else:
+        df = None
+
+    if df is not None and (force_refresh or existing_count != len(df)):
+        cur.execute("DELETE FROM matches")
         rows_to_insert = []
         for idx, row in df.iterrows():
             rows_to_insert.append(
@@ -307,6 +313,10 @@ def get_db_overview() -> dict:
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM matches")
     total_matches = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM matches WHERE world_cup_year <= 2022")
+    historical_matches = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM matches WHERE world_cup_year = 2026")
+    wc2026_matches = cur.fetchone()[0]
     cur.execute("SELECT COUNT(DISTINCT world_cup_year) FROM matches")
     total_tournaments = cur.fetchone()[0]
     cur.execute("SELECT COUNT(*) FROM predictions_history")
@@ -316,6 +326,8 @@ def get_db_overview() -> dict:
     conn.close()
     return {
         "total_matches": total_matches,
+        "historical_matches": historical_matches,
+        "wc2026_matches": wc2026_matches,
         "total_tournaments": total_tournaments,
         "total_predictions": total_predictions,
         "model_metrics": metrics,

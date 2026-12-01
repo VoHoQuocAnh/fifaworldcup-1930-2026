@@ -80,6 +80,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     initScrollReveal();
     await initDashboard();
     bindEvents();
+    initAgentChatWidget();
 });
 
 function animateNumber(elId, targetValue, prefix = "", suffix = "", decimals = 1, duration = 680) {
@@ -897,7 +898,7 @@ function renderExplainableAI(xaiData, t1, t2) {
     }
 
     if (factorsWrap && xaiData.factors) {
-        factorsWrap.innerHTML = xaiData.factors
+        const cardsHtml = xaiData.factors
             .map((f, idx) => {
                 let badgeClass = "xai-neutral";
                 if (f.favor === "t1") badgeClass = "xai-t1";
@@ -917,6 +918,29 @@ function renderExplainableAI(xaiData, t1, t2) {
             `;
             })
             .join("");
+
+        const localShap = xaiData.local_shap || [];
+        const shapHtml = localShap.length
+            ? `
+            <div class="shap-local-box">
+                <div class="shap-box-hdr">🧬 LOCAL SHAP (${xaiData.shap_method || "TreeSHAP"})</div>
+                ${localShap
+                    .slice(0, 4)
+                    .map((s) => {
+                        const cls = s.favor === "t1" ? "xai-t1" : "xai-t2";
+                        const sign = s.shap_value >= 0 ? "+" : "";
+                        return `
+                        <div class="shap-row">
+                            <span class="shap-feat-lbl">${s.label}</span>
+                            <span class="xai-impact-pill ${cls}">${sign}${s.shap_value} (${s.favor_team})</span>
+                        </div>
+                        `;
+                    })
+                    .join("")}
+            </div>`
+            : "";
+
+        factorsWrap.innerHTML = cardsHtml + shapHtml;
     }
 }
 
@@ -931,7 +955,7 @@ async function runTournamentSimulation(mode = "ai") {
 
     if (!podiumEl || !bracketEl) return;
 
-    podiumEl.innerHTML = `<div class="sim-loading">⚡ Đang giả lập 72 trận Vòng Bảng &amp; 16 trận Knockout bằng Pipeline AI...</div>`;
+    podiumEl.innerHTML = `<div class="sim-loading">⚡ Đang giả lập 104 trận WC 2026 (72 trận Vòng Bảng + 32 trận Knockout từ Vòng 1/16)...</div>`;
 
     try {
         const res = await fetch("/api/simulate_tournament", {
@@ -941,6 +965,7 @@ async function runTournamentSimulation(mode = "ai") {
         });
         const data = await res.json();
         renderSimPodium(data.summary, data.mode, data.model_used);
+        renderActual2026Comparison(data.actual_2026_comparison, data.summary);
         renderSimKnockoutBracket(data.knockout);
         renderSimGroupsStandings(data.groups);
         triggerConfettiBurst();
@@ -1032,8 +1057,19 @@ function renderSimKnockoutBracket(ko) {
         `;
     };
 
+    const r32Html = ko.r32
+        ? `
+            <div class="bracket-col bracket-col-r32">
+                <div class="bracket-col-title">VÒNG 1/16 (ROUND OF 32 • 16 TRẬN)</div>
+                <div class="bracket-match-list r32-grid">
+                    ${ko.r32.map((m) => buildMatchBox(m)).join("")}
+                </div>
+            </div>`
+        : "";
+
     bracketEl.innerHTML = `
-        <div class="bracket-columns">
+        <div class="bracket-columns bracket-cols-5">
+            ${r32Html}
             <div class="bracket-col">
                 <div class="bracket-col-title">VÒNG 1/8 (ROUND OF 16)</div>
                 <div class="bracket-match-list">
@@ -1083,7 +1119,7 @@ function renderSimGroupsStandings(groups) {
                         <div class="sim-team-cell">
                             <img src="${r.flag_url}" alt="" class="inline-flag" />
                             <span>${r.team}</span>
-                            ${r.qualified ? '<span class="q-badge">Q</span>' : ""}
+                            ${r.qualified ? `<span class="q-badge">${r.qualify_slot === "Best 3rd" ? "Q-3rd" : "Q"}</span>` : ""}
                         </div>
                     </td>
                     <td>${r.w}-${r.d}-${r.l}</td>
@@ -1110,7 +1146,7 @@ function renderSimGroupsStandings(groups) {
             <div class="sim-group-box" style="--grp-accent:${g.color}">
                 <div class="sim-group-hdr">
                     <span>BẢNG ${g.group}</span>
-                    <span class="sim-grp-sub">Top 1–2 đi tiếp</span>
+                    <span class="sim-grp-sub">Top 1–2 + 8 đội Hạng 3 tốt nhất</span>
                 </div>
                 <table class="sim-standings-table">
                     <thead>
@@ -1303,9 +1339,9 @@ function renderModelBenchmark(metrics) {
                 <div class="metric-bar-fill" style="width: ${m.accuracy}%"></div>
             </div>
             <div class="metric-sub-row">
-                <span>Precision: <strong>${m.precision_score}%</strong></span>
-                <span>Recall: <strong>${m.recall_score}%</strong></span>
-                <span>F1-Score: <strong>${m.f1_score}%</strong></span>
+                <span>Macro-F1: <strong>${m.macro_f1 ?? m.f1_score}%</strong></span>
+                <span>LogLoss: <strong>${m.log_loss ?? "--"}</strong></span>
+                <span>TimeCV: <strong>${m.cv_accuracy_mean ? m.cv_accuracy_mean + "%" : m.recall_score + "%"}</strong></span>
             </div>
         </div>
     `
@@ -1344,4 +1380,136 @@ async function loadHistoricalMatches() {
     `
         )
         .join("");
+}
+
+
+function renderActual2026Comparison(comp, simSum) {
+    const el = document.getElementById("simActualComparisonBanner");
+    if (!el) return;
+    if (!comp || !comp.actual_champion) {
+        el.innerHTML = "";
+        return;
+    }
+    const matchTag = comp.champion_matched
+        ? '<span class="comp-hit-tag">✅ TRÙNG KHỚP NHÀ VÔ ĐỊCH THỰC TẾ</span>'
+        : '<span class="comp-diff-tag">📊 ĐỐI CHIẾU KẾT QUẢ THỰC TẾ WC 2026</span>';
+
+    el.innerHTML = `
+        <div class="actual-comp-inner">
+            <div class="actual-comp-left">
+                ${matchTag}
+                <div class="actual-comp-line">
+                    Thực tế WC 2026 (104 trận): <strong>👑 ${comp.actual_champion}</strong> (Chung kết: ${comp.final_score_actual}) •
+                    🥈 Á quân: <strong>${comp.actual_runner_up}</strong> • 🥉 Hạng 3: <strong>${comp.actual_third_place}</strong>
+                </div>
+            </div>
+            <div class="actual-comp-metrics">
+                <span>Out-of-Sample 104 trận: <strong>${comp.out_of_sample_104_accuracy ?? "--"}%</strong> (Baseline: ${comp.majority_baseline_2026_accuracy ?? "--"}%)</span>
+                <span>•</span>
+                <span>Trùng đội R32: <strong>${comp.r32_overlap}</strong> | Tứ kết: <strong>${comp.qf_overlap}</strong> | Bán kết: <strong>${comp.sf_overlap}</strong></span>
+            </div>
+        </div>
+    `;
+}
+
+/* =========================================================================
+   5. AI AGENT CHAT WIDGET (GEMINI INTERACTIONS API + LOCAL TOOL ROUTER)
+   ========================================================================= */
+let agentInteractionId = null;
+
+async function initAgentChatWidget() {
+    const toggleBtn = document.getElementById("agentToggleBtn");
+    const closeBtn = document.getElementById("agentCloseBtn");
+    const drawer = document.getElementById("aiAgentDrawer");
+    const form = document.getElementById("agentChatForm");
+    const input = document.getElementById("agentInput");
+    const msgList = document.getElementById("agentMessagesList");
+    const modeBadge = document.getElementById("agentModeBadge");
+
+    if (!toggleBtn || !drawer || !form) return;
+
+    try {
+        const stRes = await fetch("/api/agent/status");
+        const stData = await stRes.json();
+        if (modeBadge) {
+            modeBadge.textContent = stData.gemini_configured
+                ? `Engine: ${stData.active_engine} (Live Tool Calling)`
+                : "Engine: Local ML/SQLite Tool Router";
+        }
+    } catch (_) {
+        if (modeBadge) modeBadge.textContent = "Engine: Local ML/SQLite Tool Router";
+    }
+
+    toggleBtn.addEventListener("click", () => {
+        drawer.classList.toggle("hidden");
+        if (!drawer.classList.contains("hidden") && input) input.focus();
+    });
+    if (closeBtn) {
+        closeBtn.addEventListener("click", () => drawer.classList.add("hidden"));
+    }
+
+    const appendMsg = (text, role, meta = "") => {
+        const div = document.createElement("div");
+        div.className = `agent-msg ${role === "user" ? "agent-msg-user" : "agent-msg-bot"}`;
+        const formatted = String(text)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+            .replace(/\n/g, "<br/>");
+        div.innerHTML = formatted + (meta ? `<div class="agent-msg-meta">${meta}</div>` : "");
+        msgList.appendChild(div);
+        msgList.scrollTop = msgList.scrollHeight;
+    };
+
+    const sendPrompt = async (promptText) => {
+        const clean = promptText.trim();
+        if (!clean) return;
+        appendMsg(clean, "user");
+        input.value = "";
+
+        const loadingEl = document.createElement("div");
+        loadingEl.className = "agent-msg agent-msg-bot";
+        loadingEl.textContent = "⏳ Đang truy vấn mô hình ML & SQLite...";
+        msgList.appendChild(loadingEl);
+        msgList.scrollTop = msgList.scrollHeight;
+
+        try {
+            const res = await fetch("/api/agent/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    message: clean,
+                    previous_interaction_id: agentInteractionId,
+                }),
+            });
+            const data = await res.json();
+            loadingEl.remove();
+            if (!res.ok) {
+                appendMsg(data.error || "Không thể xử lý câu hỏi.", "bot");
+                return;
+            }
+            if (data.interaction_id) agentInteractionId = data.interaction_id;
+            const toolsInfo =
+                data.tools_called && data.tools_called.length
+                    ? `🔧 Tools: ${data.tools_called.join(", ")} • ${data.mode}`
+                    : `🤖 ${data.mode}`;
+            appendMsg(data.reply, "bot", toolsInfo);
+        } catch (err) {
+            loadingEl.remove();
+            appendMsg("⚠️ Lỗi kết nối tới AI Agent server.", "bot");
+        }
+    };
+
+    form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        sendPrompt(input.value);
+    });
+
+    document.querySelectorAll(".agent-pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+            const p = pill.getAttribute("data-prompt");
+            if (p) sendPrompt(p);
+        });
+    });
 }

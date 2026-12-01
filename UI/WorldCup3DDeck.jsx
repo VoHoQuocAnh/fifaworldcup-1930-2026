@@ -408,14 +408,15 @@ function RadarMatrixStage({ state }) {
    ============================================================================ */
 function BracketStage({ onInspect }) {
   const koMatches = [
-    { round: "SEMI-FINAL 1", t1: "Argentina", t2: "Spain", score: "2 - 1" },
+    { round: "ROUND OF 32 (16 MATCHES)", t1: "Top 2 + 8 Best 3rd", t2: "32 Teams", score: "R32" },
+    { round: "SEMI-FINAL", t1: "France", t2: "Spain", score: "0 - 2" },
     { round: "SEMI-FINAL 2", t1: "France", t2: "Brazil", score: "2 - 2 (P)" },
-    { round: "GRAND FINAL", t1: "Argentina", t2: "France", score: "2 - 1" },
+    { round: "GRAND FINAL 2026", t1: "Spain", t2: "Argentina", score: "1 - 0" },
   ];
   return (
     <div className="space-y-5">
       <span className="rounded-md bg-amber-400 px-2.5 py-1 font-mono text-xs font-black text-slate-950">
-        STAGE 04 • 88-MATCH SIMULATOR
+        STAGE 04 • 104-MATCH SIMULATOR (48 TEAMS • R32)
       </span>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {koMatches.map((m) => (

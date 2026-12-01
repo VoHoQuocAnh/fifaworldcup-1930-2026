@@ -44,7 +44,7 @@
                 </div>
                 <div class="kpi-pill">
                     <span class="kpi-label">MATCHES</span>
-                    <span class="kpi-value gold-text" id="kpiMatches">1,069</span>
+                    <span class="kpi-value gold-text" id="kpiMatches">1,068</span>
                 </div>
                 <button id="themeToggleBtn" class="theme-toggle-brutal" title="Toggle Theme">
                     🌙 DARK
@@ -119,7 +119,7 @@
                                 <div class="control-group">
                                     <label for="modelSelect">ENGINE</label>
                                     <select id="modelSelect" class="control-input">
-                                        <option value="">✨ AUTO (XGBoost)</option>
+                                        <option value="">✨ AUTO (Best Calibrated)</option>
                                         <option value="XGBoost">XGBoost</option>
                                         <option value="Random Forest">Random Forest</option>
                                         <option value="KNN">KNN</option>
@@ -297,6 +297,7 @@
                         </div>
 
                         <div id="simPodiumBanner" class="sim-podium-grid"></div>
+                        <div id="simActualComparisonBanner" class="actual-comp-banner"></div>
                         <div id="simBracketView" class="sim-bracket-wrapper"></div>
                         <div id="simGroupsView" class="sim-groups-grid hidden"></div>
                     </div>
@@ -446,6 +447,39 @@
 
         <button class="dock-arrow-btn" id="nextStageBtn" title="Next Stage (→)">→</button>
     </nav>
+
+
+    <!-- =========================================================================
+         FLOATING AI AGENT CHAT WIDGET (GEMINI INTERACTIONS API + SQLITE/ML TOOLS)
+         ========================================================================= -->
+    <button id="agentToggleBtn" class="agent-fab-btn" title="Chat với AI Agent phân tích World Cup">
+        🤖 AI AGENT
+    </button>
+
+    <aside id="aiAgentDrawer" class="agent-drawer hidden" aria-label="World Cup AI Agent">
+        <div class="agent-drawer-hdr">
+            <div>
+                <div class="agent-hdr-title">🤖 WC26 AI AGENT</div>
+                <div class="agent-hdr-sub" id="agentModeBadge">Engine: Checking...</div>
+            </div>
+            <button id="agentCloseBtn" class="agent-close-btn" title="Đóng">✕</button>
+        </div>
+        <div class="agent-quick-pills">
+            <button type="button" class="agent-pill" data-prompt="Dự đoán Spain vs Argentina chung kết 2026">Spain vs Argentina</button>
+            <button type="button" class="agent-pill" data-prompt="Thống kê đội Brazil tại World Cup">Hồ sơ Brazil</button>
+            <button type="button" class="agent-pill" data-prompt="Lịch sử đối đầu Argentina và France">H2H ARG-FRA</button>
+            <button type="button" class="agent-pill" data-prompt="Mô hình ML nào đang chính xác nhất?">ML Benchmark</button>
+        </div>
+        <div id="agentMessagesList" class="agent-messages">
+            <div class="agent-msg agent-msg-bot">
+                👋 Xin chào! Mình là <strong>WC26 AI Agent</strong> (kết nối trực tiếp với <code>predict.py</code>, SHAP và <code>worldcup.db</code>). Hãy hỏi mình bất kỳ cặp đấu hoặc thống kê đội tuyển nào!
+            </div>
+        </div>
+        <form id="agentChatForm" class="agent-input-row">
+            <input id="agentInput" type="text" class="agent-text-input" placeholder="Hỏi dự đoán, Elo, đối đầu, benchmark..." autocomplete="off" />
+            <button type="submit" id="agentSendBtn" class="agent-send-btn">GỬI</button>
+        </form>
+    </aside>
 
     <script src="/static/js/app.js"></script>
 </body>
