@@ -30,8 +30,8 @@
 ### Chạy bằng Python
 
 ```bash
-git clone https://github.com/VoHoQuocAnh/FiFaWorldCup-1930-2026-.git
-cd FiFaWorldCup-1930-2026-
+git clone https://github.com/VoHoQuocAnh/fifaworldcup-1930-2026.git
+cd fifaworldcup-1930-2026
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1        # Windows (Linux/macOS: source .venv/bin/activate)
